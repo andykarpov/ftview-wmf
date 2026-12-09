@@ -35,13 +35,13 @@ AVI_SHARED avi;
 #define avi_width avi.width
 #define avi_height avi.height
 
-// The start of the video: the SD reader at sector 0, or the stream of WC on
-// the first sector of the file (GIPAGPL: the file WC started the plugin with;
-// without the reader there is no other video to switch to).
+// Начало текущего ролика: GIPAG по его первому кластеру. API 50 (GIPAGPL)
+// вернул бы поток к файлу, с которым WC запустил плагин, а после выбора в
+// списке (Enter) играет уже другой. Банк изображений получает кластер в
+// копии AVI_SHARED (far_entry).
 bool avi_rewind()
 {
-  avi.disk = 0;
-  return avi.io || wc_rewind();
+  return wc_gipag(&avi.cluster);
 }
 
 #ifndef FTVIEW_VIDEO_BANK
@@ -50,13 +50,193 @@ bool avi_rewind()
 u8 index_state;
 u16 index_step, index_count;
 
-// Skip sectors of the file (after avi_rewind): the SD reader only moves its
-// position. The stream of WC cannot skip without internals (LOADNON is
-// reserved in the stock WC), so there is no seek table without the reader.
+// Пропуск секторов от начала файла (сразу после avi_rewind, на границе
+// кластера). LOADNON ядра на каждый кластер заново читает сектор FAT (CURIT
+// без кэша): на файле 52 МБ с кластером 4 КиБ это 12 808 чтений SD, и первая
+// перемотка в Unreal шла ~30 с. Поэтому цепочку проходит сам плагин. CURIT
+// (#44A5, вход для внешних плагинов) читает сектор FAT в SECBU один раз на
+// 128 кластеров, следующие записи берутся из SECBU (#3000) напрямую: страница
+// WildDOS стоит в окне #0000, пока работает плагин (#6000 = #600B). Поток на
+// итоговый кластер ставит GIPAG (#44D7), остаток кластера дочитывается
+// LOAD512. От LOADNON пропуск не зависит: до исправления ядра 2026-09-21 он
+// проходил ~81 блок за вызов вместо B.
+#define WD_SECBU  0x3000
+#define WD_BSECPC 0x3894
+#define WD_CUHL   0x38A8
+u32 fw_cluster, fw_count;
+u8 fw_base[4], fw_rest;
+
+// fw_count — секторы от начала текущего кластера потока (CUHL/CUDE). Делит
+// их на BSECPC (степень двойки): остаток — в fw_rest, целые кластеры
+// проходит по цепочке и ставит поток на итоговый кластер (GIPAG). fw_base —
+// кластер без младших 7 бит, чей сектор FAT сейчас в SECBU. Возврат 1; 0 —
+// CURIT не прочитал FAT, ссылка не кластер (0, 1, повреждённый, конец
+// цепочки раньше срока) или GIPAG не встал. Деление здесь, а не в C: SDCC 4.3
+// проверял результат переменного сдвига через IY, заданный лишь в теле цикла.
+bool fat_walk() __naked
+{
+  __asm
+    push ix
+    push iy
+    ld a, (0x3894)
+    ld c, a
+    dec a
+    ld b, a
+    ld a, (_fw_count)
+    and b
+    ld (_fw_rest), a
+    ld hl, (_fw_count)
+    ld de, (_fw_count + 2)
+00010$:
+    srl c
+    jr c, 00011$
+    srl d
+    rr e
+    rr h
+    rr l
+    jr 00010$
+00011$:
+    ld (_fw_count), hl
+    ld (_fw_count + 2), de
+    ld a, h
+    or l
+    or d
+    or e
+    jp z, 00008$
+    ld hl, (0x38A8)
+    ld de, (0x38AA)
+00001$:
+    ld a, l
+    and #0x80
+    ld (_fw_base), a
+    ld a, h
+    ld (_fw_base + 1), a
+    ld (_fw_base + 2), de
+    call 0x44A5
+    jp c, 00009$
+00002$:
+    ld c, (hl)
+    inc hl
+    ld b, (hl)
+    inc hl
+    ld e, (hl)
+    inc hl
+    ld a, (hl)
+    and #0x0F
+    ld d, a
+    or e
+    jr nz, 00003$
+    ld a, b
+    or a
+    jr nz, 00004$
+    ld a, c
+    cp #2
+    jp c, 00009$
+    jr 00004$
+00003$:
+    ld a, d
+    cp #0x0F
+    jr nz, 00004$
+    ld a, e
+    and b
+    inc a
+    jr nz, 00004$
+    ld a, c
+    cp #0xF7
+    jp nc, 00009$
+00004$:
+    ld (_fw_cluster), bc
+    ld (_fw_cluster + 2), de
+    ld hl, (_fw_count)
+    ld a, h
+    or l
+    jr nz, 00005$
+    ld hl, (_fw_count + 2)
+    dec hl
+    ld (_fw_count + 2), hl
+    ld hl, #0
+00005$:
+    dec hl
+    ld (_fw_count), hl
+    ld a, h
+    or l
+    jr nz, 00006$
+    ld hl, (_fw_count + 2)
+    ld a, h
+    or l
+    jr z, 00012$
+00006$:
+    ld a, c
+    and #0x80
+    ld hl, #_fw_base
+    cp (hl)
+    jr nz, 00007$
+    inc hl
+    ld a, b
+    cp (hl)
+    jr nz, 00007$
+    inc hl
+    ld a, e
+    cp (hl)
+    jr nz, 00007$
+    inc hl
+    ld a, d
+    cp (hl)
+    jr nz, 00007$
+    ld a, c
+    and #0x7F
+    ld l, a
+    ld h, #0
+    add hl, hl
+    add hl, hl
+    ld a, h
+    add a, #0x30
+    ld h, a
+    jp 00002$
+00007$:
+    ld l, c
+    ld h, b
+    jp 00001$
+00012$:
+    ld hl, #_fw_cluster
+    call 0x44D7
+    jr nz, 00009$
+00008$:
+    pop iy
+    pop ix
+    ld a, #1
+    ret
+00009$:
+    pop iy
+    pop ix
+    xor a
+    ret
+  __endasm;
+}
+
 bool disk_skip(u32 sectors)
 {
-  if (!avi.io) { view_failed = 1; return false; }
-  avi.disk += sectors;
+  u8 spc = *(u8*)WD_BSECPC, n;
+  if (*(u8*)0x6000 != *(u8*)0x600B || !spc || (spc & (spc - 1)))
+  {
+    // WildDOS не в окне #0000: прежний пропуск через API.
+    while (sectors)
+    {
+      n = sectors > 255 ? 255 : sectors;
+      if (!wc_skip512(n)) { view_failed = 1; return false; }
+      sectors -= n;
+    }
+    return true;
+  }
+  fw_count = sectors;
+  if (!fat_walk()) { view_failed = 1; return false; }
+  while (fw_rest)
+  {
+    n = fw_rest > 31 ? 31 : fw_rest;
+    if (wc_load512(fs_buf, n) != 0xC000 + ((u16)n << 9))
+    { view_failed = 1; return false; }
+    fw_rest -= n;
+  }
   return true;
 }
 
@@ -592,8 +772,6 @@ void index_build(AVI_SHARED *p)
   ib_fps = p->rate;
   index_state = 2;
   ib_exit = 1;
-  // The table and the seek need the SD reader (disk_skip).
-  if (!avi.io) return;
   // Кадры над таблицей; заголовок до 'movi' повторно подаётся в FIFO и
   // ограничен 64 КиБ; для звука нужна целая частота кадров.
   if (p->bytes > AVI_INDEX / 2 || p->movi_start > 0x10000UL ||
@@ -703,17 +881,16 @@ u32 avi_position()
 // Обходим реальные границы LIST/чанков. Не ищем строки avih/strh внутри
 // данных изображения или JUNK. Глубина вложения ограничена рабочим стеком.
 // Разбор выполняется один раз на файл, поэтому живёт в банке изображений.
-// The audio strh: scale, rate, length, sample size (bytes of a unit).
-u32 a_scale, a_rate, a_len, a_ss;
 bool avi_probe()
 {
   u32 ends[4], pos, id, size, end;
-  u8 depth = 0, video = 0, sound = 0, stream = 0, kind = 0, pcm_ok = 0, esp_ok = 0;
+  u8 depth = 0, video = 0, sound = 0, stream = 0, kind = 0;
   header_left = filesize; header_pos = header_size = 0;
   avi_period = avi_total = 0;
   avi_scale = avi_rate = 0;
   avi_width = avi_height = 0;
   avi_pcm_rate = 0; avi_pcm_total = 0;
+  memset(ESP_WFX, 0, 20);
   if (avi_word() != 0x46464952UL) return false; // RIFF
   size = avi_word();
   if (filesize < 12 || size < 4 || size > filesize - 8 ||
@@ -771,108 +948,88 @@ bool avi_probe()
         sound = 1; kind = 1;
         if (stream != 2 || size < 48) return false;
         avi_word(); avi_word(); avi_word(); avi_word(); // handler/flags/priority/initial
-        a_scale = avi_word(); a_rate = avi_word();
+        avi.a_scale = avi_word(); avi.a_rate = avi_word();
         if (avi_word()) return false; // общая нулевая временная шкала
-        a_len = avi_word();
-        avi_word(); avi_word();       // buffer size, quality
-        a_ss = avi_word();
+        avi.a_len = avi_word();
+        avi_word(); avi_word(); // буфер, качество
+        avi.a_ss = avi_word();  // байтов в блоке
       }
     }
     else if (id == 0x66727473UL && kind && size >= 16) // audio strf/WAVEFORMAT
     {
-      // WAVEFORMATEX (with cbSize and IMA's wSamplesPerBlock) into page 1
-      // for the WAV header of the ESP stream (esp.c). The ESP takes PCM 8 /
-      // 16, IMA ADPCM, A-law, u-law; GS and FT812 only PCM 8 bit mono
-      // (unsigned, a byte a sample). Other sound stays with CMD_PLAYVIDEO.
-      u8 k;
-      u16 *w = (u16*)ESP_WFX;
-      for (k = 0; k < 5; ++k) ((u32*)w)[k] = k < 4 || size >= 20 ? avi_word() : 0;
-      pcm_ok = w[0] == 1 && w[1] == 1 && w[7] == 8 && w[2] == a_rate && !w[3] && a_scale == 1;
-      esp_ok = (w[0] == 1 || w[0] == 0x11 || w[0] == 6 || w[0] == 7) && w[1] <= 2;
+      // WAVEFORMATEX (до 20 байт: с cbSize и wSamplesPerBlock ADPCM) — в
+      // ESP_WFX первой страницы буфера: по нему видеобанк выбирает, куда
+      // пойдёт звук (avi_sound), и делает заголовок WAV потока ESP (esp.c).
+      u8 i;
+      for (i = 0; i < 20 && i < size; ++i) ESP_WFX[i] = header_byte();
     }
     end += size & 1;
     if (end > ends[depth]) return false;
     while (avi_position() < end && !view_failed) header_byte();
   }
   avi_bytes = ((u32)avi_width * avi_height * 2 + 3) & 0xFFFFFFFCUL;
-  // Where the sound goes (avi.sink): PCM 8 mono to GS if the driver is
-  // loaded and the rate fits its interrupt (the phase step in 16 bits): GS
-  // takes the bytes during the DMA of the block. Else the ESP (ft_state bit
-  // 6: found at the start) for every format it takes: its PUSHes cost the
-  // Z80 a few ms each before the DMA (PCM 8 of 32 kHz through the ESP played
-  // at 80 % speed on the board, IMA ADPCM at full speed). Else PCM 8 to the
-  // FT812. The player counts the sound in bytes of the stream (for PCM 8 a
-  // byte is a sample): rate = bytes a second from strh (the nAvgBytesPerSec
-  // of strf lies in some files), total = bytes.
-  avi.sink = avi.align = 0;
-  if (sound)
-  {
-    u16 align = ((u16*)ESP_WFX)[6];
-    id = a_scale ? a_rate * a_ss / a_scale : 0;
-    if (pcm_ok && a_rate <= 48000)
-    {
-      avi.align = 1; avi_pcm_rate = a_rate; avi_pcm_total = a_len;
-      avi.sink = gs_loaded && a_rate <= GS_INT_HZ;
-    }
-#ifndef FTVIEW_NO_ESP
-    if (!avi.sink && (ft_state & 0x40) && esp_ok && a_ss == align && id && id <= 0xFFFF)
-    { avi.sink = 2; avi.align = align; avi_pcm_rate = id; avi_pcm_total = a_len * a_ss; }
-#endif
-  }
-  if (avi_pcm_rate)
-  {
-    avi.step = avi_pcm_rate == GS_INT_HZ ? 0xFFFF : ((u32)avi_pcm_rate << 16) / GS_INT_HZ;
-    avi.tick = avi_pcm_rate / 40 + 1;
-    avi.unit = 14000000UL / 26 / avi_pcm_rate;
-  }
-  // Два RGB565-кадра, слово результата и 128 КиБ media FIFO не пересекаются.
-  // Кольцо FT812 лежит в RAM_G с #C0000; GS и ESP его не требуют.
-  if (sound && (!avi.align || !avi_pcm_total || avi_scale != 1 ||
-                !avi_rate || avi_rate > 1000 ||
-                avi_bytes > (avi.sink ? AVI_RESULT : PCM_BASE) / 2))
-  { avi_pcm_rate = 0; return false; }
+  // Куда идёт звук, решает видеобанк (avi_sound): здесь места нет. Два
+  // RGB565-кадра, слово результата и 128 КиБ media FIFO не пересекаются
+  // (кольцо FT812 с #C0000 проверяет он же).
+  avi.sink = sound;
+  if (sound && (avi_scale != 1 || !avi_rate || avi_rate > 1000 ||
+                avi_bytes > AVI_RESULT / 2))
+    return false;
   return !view_failed && video && avi_width && avi_height &&
          avi_total && avi_period >= 1000 && avi_period <= 10000000UL &&
          avi_bytes <= AVI_RESULT / 2;
 }
 
-// The codec by the start of the file in fs_buf (from the list bank of WC
-// Improved): 1 — the first strh is MJPG video (any case of the FOURCC), 0 —
-// another codec, 2 — nothing to judge by (not RIFF/AVI, no strh).
-u8 buf_codec()
+// Кадр на экране режима (после разбора: размер из avih). Видеобанку на эти
+// деления не хватает места.
+// Кадр растягивается на экран с билинейной фильтрацией FT812: при нецелом
+// растяжении (2,39:1, маленькие ролики) ступеньки мягче. По руководству FT81x
+// такая точка рисуется за 1/4 такта вместо 1/16: кадр шириной до 1024 точек —
+// до 256 тактов на строку при бюджете не меньше 2048.
+void avi_view()
 {
-  u8 *q;
-  if (memcmp(fs_buf, "RIFF", 4) || memcmp(fs_buf + 8, "AVI ", 4)) return 2;
-  for (q = fs_buf + 12; q < fs_buf + 496; ++q)
-    if (q[0] == 's' && q[1] == 't' && q[2] == 'r' && q[3] == 'h')
-      return !memcmp(q + 8, "vids", 4) && (q[12] | 32) == 'm' && (q[13] | 32) == 'j' &&
-             (q[14] | 32) == 'p' && (q[15] | 32) == 'g';
-  return 2;
+  // Сначала выбираем ограничивающую сторону в 32 битах. Промежуточная
+  // высота узкого кадра могла переполнить u16; округлённая ширина 0 затем
+  // приводила к делению на ноль при расчёте матрицы. Минимум — один пиксель.
+  // Кадр вписывается во весь экран scr_w×scr_h, HUD рисуется поверх низа (в
+  // 1024×768 кадр 4:3 512×384 — ровно вдвое на весь экран, 16:9 512×288 —
+  // 1024×576 по центру, HUD тогда на нижнем чёрном поле). Точки режима 10
+  // (640×1024 на 1280×1024) вдвое шире: вписываем в 1280 и сжимаем ширину.
+  u16 ew = scr_w;
+  if (ft_state & 0x20) ew <<= 1;
+  if ((u32)avi_height * ew > (u32)avi_width * scr_h)
+  {
+    avi.view.h = scr_h; avi.view.w = (u32)avi_width * scr_h / avi_height;
+  }
+  else
+  {
+    avi.view.w = ew; avi.view.h = (u32)avi_height * ew / avi_width;
+  }
+  if (ft_state & 0x20) avi.view.w >>= 1;
+  if (!avi.view.w) avi.view.w = 1;
+  if (!avi.view.h) avi.view.h = 1;
+  avi.view.ta = (u32)avi_width * 256 / avi.view.w;
+  avi.view.te = (u32)avi_height * 256 / avi.view.h;
 }
 
 void far_entry(AVI_SHARED *p)
 {
   view_failed = 0;
+  avi.cluster = p->cluster;
   filesize = p->size;
-  avi.io = p->io;
-  avi.disk = p->disk;
-  if (p->op == AVI_OP_MJPEG) p->ok = buf_codec() != 0;
-  else if (p->op == AVI_OP_MSG) avi_message(p->msg, p->code);
-  else if (p->op == AVI_OP_SEEK) index_seek(p);
+  if (p->op == AVI_OP_SEEK) index_seek(p);
   else if (p->op == AVI_OP_HEADER) p->ok = index_header(p) && !view_failed;
   else if (p->op == AVI_OP_PROBE)
   {
     // Разбор — первое, что делается с файлом: таблица перемотки прежнего
-    // ролика недействительна.
+    // ролика (Enter в плеере выбрал другой) недействительна.
     index_state = 0;
     avi = *p;
     avi.ok = avi_probe();
+    if (avi_width && avi_height) avi_view();
     if (view_failed) avi.ok = 2;
     *p = avi;
-    // The frame on the screen: the I/O bank (avi_view), room there.
-    if (p->width && p->height) { IO_FAR->op = IO_VIEW; far_call(IO_PAGE, IO_FAR); }
   }
-  p->disk = avi.disk;
 }
 
 #else

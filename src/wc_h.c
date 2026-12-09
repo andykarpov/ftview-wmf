@@ -8,10 +8,10 @@ static const WC_HDR hdr =
   /* +16 Magic string        */   {'W', 'i', 'l', 'd', 'C', 'o', 'm', 'm', 'a', 'n', 'd', 'e', 'r', 'M', 'D', 'L'},
   /* +32 Format version      */   7,
   /* +33 -reserved-          */   "",
-  /* +34 Number of pages     */   11, // code banks 0 images, 9 video, 10 I/O; buffer pages 1..8
+  /* +34 Number of pages     */   12, // четыре банка кода и восемь страниц буфера EVO
   /* +35 Page at 0x8000      */   0,
   /* +36 Page definitions    */   {
-  /*  +0 Page, +1 NBlocks    */     {0, N_BLK0}, {9, N_BLK9}, {10, N_BLK10}, {1, 0}
+  /*  +0 Page, +1 NBlocks    */     {0, N_BLK0}, {9, N_BLK9}, {10, N_BLK10}, {11, N_BLK11}, {1, 0}
   /*                         */   },
   /* +48 -reserved-          */   "",
   /* +64 Extensions          */   {
@@ -19,7 +19,9 @@ static const WC_HDR hdr =
   /*                         */     {'P', 'N', 'G'},
   /*                         */     {'D', 'L', 'S'},
   /*                         */     {'D', 'X', 'P'},
-  /*                         */     {'A', 'V', 'I'}
+  /*                         */     {'A', 'V', 'I'},
+  /*                         */     {'X', 'M', ' '},
+  /*                         */     {'X', 'M', 'Z'}
   /*                         */   },
   /* +160 0x00               */   "",
   /* +161 Max file size      */   0xFFFFFFFF,
@@ -27,10 +29,11 @@ static const WC_HDR hdr =
   /* +197 Starting condition */   SC_EXT,   // только по расширению: это просмотрщик, в F10 ему делать нечего
   /* +198 -reserved-         */   {0},
   /* +260 Options of wc.ini  */   {
-  // "FTVIEW.WMF -mode=N": N the FT812 mode of the SDK (ft_modes) whose pixel
-  // clock the HDMI of the core takes (up to 64 MHz). WC matches a value by its
-  // prefix: 10, 13, 14 before 1. Default (option 7) 3, 800x600@60 (40 MHz);
-  // PRM_PL (API 83) returns the number of the option (mode_of_option).
-  /*                         */     30, 7, 'm', 'o', 'd', 'e', 10, '1', '0', 0, '1', '3', 0, '1', '4', 0, '0', 0, '1', 0, '2', 0, '3', 0, '5', 0, '6', 0, '7', 0, 0
+  // «FTVIEW.WMF -mode=N»: N — режим FT812 из ft_modes SDK, пиксельную частоту
+  // которого принимает HDMI ядра (до 64 МГц). WC сравнивает значение по
+  // началу строки, поэтому 10, 13, 14 стоят раньше 1. По умолчанию (вариант
+  // 10) — режим 7, 1024×768@59, как раньше. API 83 возвращает номер варианта
+  // (mode_of_option в avi_list.c).
+  /*                         */     30, 10, 'm', 'o', 'd', 'e', 10, '1', '0', 0, '1', '3', 0, '1', '4', 0, '0', 0, '1', 0, '2', 0, '3', 0, '5', 0, '6', 0, '7', 0, 0
   /*                         */   }
 };
