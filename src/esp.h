@@ -1,8 +1,9 @@
 #pragma once
 // The audio stream player of the ESP32 (ZiFi32: commands 0x90..0x99,
 // pentevo/esp32/doc/esp32-audio.md of tslabs/zx-evo) for the sound of an AVI.
-// The client lives in the I/O bank (esp.c); the other banks call it by
-// far_call(IO_PAGE, ESP_FAR) with ESP_SHARED at the tail of the page in #C000.
+// The client lives in the extra code bank (esp.c, page 11, avi_aux.c); the
+// video bank calls it by far_call(AUX_PAGE, ESP_FAR) with ESP_SHARED at the
+// tail of the buffer page in #C000.
 
 #include <defs.h>
 
@@ -19,7 +20,7 @@
 #define ESP_A_ENDED 4
 #define ESP_A_ERROR 5
 
-// Operations (ESP_SHARED.op), all in the I/O bank.
+// Operations (ESP_SHARED.op), all in the extra bank.
 #define ESP_DETECT 0x41   // ok: an ESP with the player answers
 #define ESP_START 0x42    // a new stream of fmt, paused; for WAV the header from ESP_WFX
 #define ESP_STAGE 0x43    // len bytes at ptr (window #C000) into the ring; ok 0: no room
@@ -28,9 +29,10 @@
 #define ESP_STOP 0x46     // stop, the ring emptied
 #define ESP_END 0x47      // no more data: push the rest, then AUDIO_END
 
-// The staging ring of the I/O bank: what the video bank took out of a block
-// waits here until the ESP has room (FREE).
-#define ESP_RING 0xA800
+// The staging ring of the extra bank: what the video bank took out of a block
+// waits here until the ESP has room (FREE). The HUD template follows it
+// (AUX_HUD #B800).
+#define ESP_RING 0xA400
 #define ESP_RING_SIZE 0x1400
 
 typedef struct
@@ -52,13 +54,11 @@ typedef struct
 #endif
 } ESP_SHARED;
 
-// #FFC0..#FFD3 of the page in #C000: free in every buffer page (page 1:
-// after AVI_FAR #FF00..#FF5B and ESP_WFX #FF60..#FF73, before IO_FAR #FFF0).
+// #FFC0..#FFD3 of the page in #C000: free in every buffer page (the cache
+// takes #C000..#FDFF; page 1: after AVI_FAR #FF00..#FF62 and ESP_WFX
+// #FF70..#FF83).
 // ESP_START needs page 1 in #C000 (ESP_WFX).
 #define ESP_FAR ((ESP_SHARED*)0xFFC0)
 // The WAVEFORMATEX of the AVI (20 bytes), written by avi_probe into page 1.
-#define ESP_WFX ((u8*)0xFF60)
+#define ESP_WFX ((u8*)0xFF70)
 
-#ifdef FTVIEW_IO_BANK
-void esp_entry(ESP_SHARED *p);
-#endif

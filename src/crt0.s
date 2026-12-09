@@ -48,17 +48,18 @@ _wc_video_bank:
 	djnz 00002$
 	jp _main_dispatch
 
-; far_entry of another bank: A — its page (0 images, 9 video, 10 I/O), DE —
-; the parameter block in the window #C000 (the same in all banks), C — the
-; page to come back to (far_call of each bank sets it). The result is only in
-; the block: the switch back spoils A and DE. IX / IY are kept.
+; Вызов far_entry другого банка: A — его страница (0 — банк изображений,
+; 9 — видеобанк, 10 — банк списка роликов), DE — адрес блока параметров в окне
+; #C000 (оно общее для банков), C — страница, в которую вернуться (её ставит
+; far_call каждого банка). Возврат — только через блок: A и DE портит
+; обратное переключение. IX/IY сохраняются.
 _far_gate:
 	push ix
 	push iy
 	push bc
 	push de
 	ex af, af'
-	ld a, #79		; API 79 MNG8_PL (decimal)
+	ld a, #79		; API 79 MNG8_PL (десятичный номер)
 	call 0x6006
 	pop hl
 	push hl
@@ -67,7 +68,7 @@ _far_gate:
 	pop bc
 	ld a, c
 	ex af, af'
-	ld a, #79		; API 79 MNG8_PL (decimal)
+	ld a, #79		; API 79 MNG8_PL (десятичный номер)
 	call 0x6006
 	pop iy
 	pop ix

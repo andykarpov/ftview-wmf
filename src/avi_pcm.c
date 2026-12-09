@@ -1,6 +1,6 @@
 // PCM извлекается при подаче AVI в media FIFO, без второго чтения SD.
-// Вывод (pcm_gs = avi.sink): 2 — плеер звука ESP32 (esp.c в банке
-// ввода-вывода: кольцо 5 КиБ там, буфер 512 КиБ в ESP; любой формат WAV),
+// Вывод (pcm_gs = avi.sink): 2 — плеер звука ESP32 (esp.c в дополнительном
+// банке, страница 11: кольцо 5 КиБ там, буфер 512 КиБ в ESP; любой формат WAV),
 // 1 — драйвер General Sound (кольцо 32 КиБ в памяти GS), 0 — звуковой блок
 // FT812 (кольцо #C0000..#CFFFF, отдельно от кадров). Звук считается в байтах
 // потока (у PCM8 байт — сэмпл): у ESP её PLAYED пересчитывает esp.c.
@@ -25,11 +25,12 @@ u32 pcm_sample(u32 frame)
 u8 esp_dbg[3];
 extern u8 hud_state;
 #endif
-// An operation of the ESP client (I/O bank); ESP_FAR is in the page in #C000.
+// Операция клиента ESP (дополнительный банк); ESP_FAR — в хвосте страницы
+// буфера, которая сейчас в окне #C000.
 u8 esp_op(u8 op)
 {
   ESP_FAR->op = op;
-  far_call(IO_PAGE, ESP_FAR);
+  far_call(AUX_PAGE, ESP_FAR);
   if (ESP_FAR->err) fail(18);
   return ESP_FAR->ok;
 }
@@ -169,8 +170,8 @@ bool pcm_write(u8 *data, u16 size)
   { fail(15); return false; }
   if (pcm_gs == 2)
   {
-    // Into the ring of the I/O bank (no SPI: the tee runs before the DMA of
-    // the block); a full ring is pushed to the ESP once, then tried again.
+    // В кольцо дополнительного банка (SPI свободен: звук берётся из блока до
+    // его DMA); полное кольцо один раз отдаётся в ESP, и ещё попытка.
     u8 k;
     for (k = 2; k; --k)
     {

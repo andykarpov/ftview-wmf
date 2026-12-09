@@ -1,4 +1,4 @@
-// The ESP32 audio client of the I/O bank (esp.h). The register protocol of
+// The ESP32 audio client of the extra code bank (esp.h, page 11). The register protocol of
 // ZiFi32 over the SPI of TS-Conf (#77 = #13 selects the ESP, #57 data), as
 // src/esp.asm of espplay-wmf, which was checked on the board: WR_REGS,
 // RD_REGS, WR_DATA + W_END for the data of AUDIO_PUSH (padded to 4 bytes), the

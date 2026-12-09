@@ -6,6 +6,7 @@
 // Неподдержанный звук остаётся у штатного CMD_PLAYVIDEO: этот режим не должен
 // молча выключать звук. Проверка возможности управления выполняется до старта.
 
+#include "avi_list.h"
 
 #define AVI_FIFO 0xE0000UL
 #define AVI_FIFO_SIZE 0x20000UL
@@ -24,7 +25,7 @@ u8 avi_paused, avi_keys;
 // их считанные кадры. Опрос — раз в тик WC, в главном цикле и внутри долгих
 // ожиданий (декодирование, подкачка): нажатия копятся в avi_edges, пока их не
 // обработает главный цикл. Биты: Space, Left, Right, Home, PgDn, PgUp,
-// (64 свободен: списка роликов нет), любая клавиша (показывает панель).
+// Enter (список роликов), любая клавиша (показывает панель управления).
 u8 avi_edges, key_tick;
 void avi_keys_poll()
 {
@@ -37,6 +38,7 @@ void avi_keys_poll()
   if (wc_api__bool(_HOME)) keys |= 8;
   if (wc_api__bool(_PGD)) keys |= 16;
   if (wc_api__bool(_PGU)) keys |= 32;
+  if (wc_api__bool(_ENKE)) keys |= 64;
   if (wc_api__bool(_ANYK)) keys |= 128;
   avi_edges |= keys & ~avi_keys;
   avi_keys = keys;
@@ -73,7 +75,8 @@ bool avi_cache_fill()
   count = min(avi_disk_left, AVI_CACHE_BYTES);
   sectors = (count + 511) >> 9;
   wc_map_buffer(avi_cache_tail);
-  if (*(volatile u8*)_ABT || !io_read(sectors))
+  if (*(volatile u8*)_ABT ||
+      wc_load512(fs_buf, sectors) != 0xC000 + ((u16)sectors << 9))
   { fail(3); return false; }
   avi_disk_left -= count;
   if (++avi_cache_tail == 9) avi_cache_tail = 1;
@@ -121,6 +124,7 @@ bool avi_feed()
     wc_map_buffer(avi_cache_head);
     data = fs_buf + avi_cache_pos;
     // Звук FT812 идёт тем же SPI и временно меняет байты блока: только до DMA.
+    // ESP: в кольцо дополнительного банка, тоже до DMA (SPI свободен).
     if (avi_pcm_rate && pcm_gs != 1 && !pcm_tee(data, count, avi_pos)) return false;
     while (tail < padded) data[tail++] = 0;
     if (avi_pcm_rate && pcm_gs == 1)
@@ -275,25 +279,19 @@ u16 avi_seconds(u32 frame)
   return frame * (avi_period / 1000) / 1000;
 }
 
-// The HUD on the screen of the mode (scr_w x scr_h, avi_hud_init): the text
-// line, the dark band (Vertex2f, 1/16 px), the right time, the middle.
-u16 hud_ty, hud_yb, hud_ye, hud_xe, hud_xr, hud_xm;
-void avi_time(u16 x, u16 seconds)
-{
-  ft_Number(x, hud_ty, 26, FT_OPT_RIGHTX, seconds / 60);
-  ft_Text(x, hud_ty, 26, 0, ":");
-  ft_Number(x + 9, hud_ty, 26, 2, seconds % 60);
-}
-
 // Постоянная часть HUD вычисляется один раз на файл: размер и масштаб
 // картинки, шаг полосы и полное время.
 u16 hud_bar, hud_total;
 u32 hud_unit;
-// Растяжение кадра на экран (avi_view банка изображений).
-#define hud_w avi.view_w
-#define hud_h avi.view_h
-#define hud_ta avi.ta
-#define hud_te avi.te
+// Растяжение кадра на экран режима считает банк изображений при разборе
+// заголовка (avi_view в avi_index.c): в видеобанке нет места на деления.
+// Одной структурой: ту же картинку под окном списка рисует банк списка, блок
+// параметров получает копию (avi_list).
+#define hud_v avi.view
+#define hud_w hud_v.w
+#define hud_h hud_v.h
+#define hud_ta hud_v.ta
+#define hud_te hud_v.te
 u8 hud_state;   // шаблон построен для hud_want(); 0 — не построен
 // Панель управления (полоса прокрутки, время, подсказки, звук) видна первые
 // 15 с и 15 с после нажатия любой клавиши, на паузе — всегда: застывший кадр
@@ -307,12 +305,6 @@ u8 hud_want()
 }
 void avi_hud_init()
 {
-  hud_ty = scr_h - 44;     // the text line; the sound label 20 px under it, clear of the edge
-  hud_yb = (scr_h - 74) << 4;
-  hud_ye = (scr_h - 1) << 4;
-  hud_xe = (scr_w - 1) << 4;
-  hud_xr = scr_w - 44;
-  hud_xm = scr_w >> 1;
   hud_unit = avi_total / 1000 + 1;
   hud_bar = avi_total / hud_unit;
   hud_total = avi_seconds(avi_total);
@@ -325,60 +317,31 @@ void avi_hud_init()
 // 47 000 тактов. Шаблон (до ~330 байт со строкой звукового устройства) лежит
 // в свободном хвосте кода видеобанка #BB80..#BCFF: область DATA до #BF80
 // занята. Код не заходит на этот адрес — проверяет build.py, длину — тест.
+// Строит его дополнительный банк (avi_aux.c): в видеобанке нет места. Его
+// страница на миг встаёт в окно #C000, шаблон копируется сюда; потом в окне
+// снова первая страница буфера (кэш дальше отображают сами его читатели).
 __at (0xBB80) u32 hud_cmd[96];
 
 #define HUD_CMD hud_cmd
 u16 hud_len, hud_i_addr, hud_i_prog, hud_i_min, hud_i_sec;
 void avi_hud_build()
 {
-  ft_ccmd_start(HUD_CMD);
-  ft_Dlstart(); ft_Clear(1, 1, 1);
-  hud_i_addr = ft_ccmdp + 1;
-  ft_SetBitmap(0, FT_RGB565, avi_width, avi_height);
-  ft_BitmapSize(FT_BILINEAR, FT_BORDER, FT_BORDER, hud_w, hud_h);
-  ft_BitmapTransformA(hud_ta);
-  ft_BitmapTransformE(hud_te);
-  ft_Begin(FT_BITMAPS);
-  ft_Vertex2ii((scr_w - hud_w) / 2, (scr_h - hud_h) / 2, 0, 0);
-  if (hud_want() & 4)
-  {
-    // Виджеты/шрифт не должны наследовать матрицу масштабирования видео.
-    ft_BitmapTransformA(256); ft_BitmapTransformE(256);
-    // Полоса прокрутки и текст — поверх кадра, на полупрозрачной тёмной
-    // полосе: белый текст читается и на светлой картинке.
-    ft_ColorRGB(0, 0, 0); ft_ColorA(160);
-    ft_Begin(FT_RECTS);
-    ft_Vertex2f(0, hud_yb); ft_Vertex2f(hud_xe, hud_ye);
-    ft_ColorA(255);
-    ft_ColorRGB(255, 255, 255);
-    hud_i_prog = ft_ccmdp + 3;
-    ft_Progress(24, hud_ty - 22, hud_xr - 4, 12, FT_OPT_FLAT, 0, hud_bar);
-    hud_i_min = ft_ccmdp + 3;
-    ft_Number(80, hud_ty, 26, FT_OPT_RIGHTX, 0);
-    ft_Text(80, hud_ty, 26, 0, ":");
-    hud_i_sec = ft_ccmdp + 3;
-    ft_Number(89, hud_ty, 26, 2, 0);
-    avi_time(hud_xr, hud_total);
-    // Куда идёт звук. PCM8 без GS — номер этапа, на котором не загрузился
-    // его драйвер (gs_stage: 1 — карты нет, 2..5 — ответ ПЗУ или драйвера).
-    if (avi_pcm_rate)
-    {
-      ft_Text(hud_xr + 8, hud_ty + 20, 26, FT_OPT_RIGHTX, pcm_gs == 2 ? "ESP" : pcm_gs ? "GS" : "FT812 GS");
-      if (!pcm_gs) ft_Number(hud_xr + 12, hud_ty + 20, 26, 0, ft_state >> 2 & 7);
-#ifdef FTVIEW_ESP_DEBUG
-      // ESP underruns / its input buffer, KB / PUSHes a second
-      ft_Number(hud_xm - 60, hud_ty + 20, 26, 0, esp_dbg[0]);
-      ft_Number(hud_xm, hud_ty + 20, 26, 0, esp_dbg[1]);
-      ft_Number(hud_xm + 60, hud_ty + 20, 26, 0, esp_dbg[2]);
-#endif
-    }
-    ft_Text(hud_xm, hud_ty, 26, FT_OPT_CENTERX,
-            avi_paused ? "Paused: Space play | Left/Right seek | Esc exit" :
-                         "Space pause | Left/Right seek | Home restart | Esc exit");
-  }
-  ft_Display(); ft_ccmd(FT_CCMD_SWAP);
-  hud_len = ft_ccmdp << 2;
-  hud_state = hud_want();
+  HUD_SHARED *p = HUD_FAR;
+  wc_map_buffer(1);
+  p->op = HUD_OP_BUILD;
+  p->want = hud_state = hud_want();
+  p->sound = avi_pcm_rate ? pcm_gs + 1 : 0;
+  p->stage = ft_state >> 2 & 7;
+  p->scr_w = scr_w; p->scr_h = scr_h;
+  p->width = avi_width; p->height = avi_height;
+  p->view = hud_v;
+  p->bar = hud_bar; p->total = hud_total;
+  far_call(AUX_PAGE, p);
+  hud_len = p->len; hud_i_addr = p->i_addr; hud_i_prog = p->i_prog;
+  hud_i_min = p->i_min; hud_i_sec = p->i_sec;
+  wc_map_buffer(AUX_PAGE);
+  memcpy(hud_cmd, (void*)(AUX_HUD + 0x4000), hud_len);
+  wc_map_buffer(1);
 }
 
 // Время и полоса на соседний кадр — приращениями, без четырёх делений на
@@ -433,9 +396,7 @@ u16 due_acc, due_q, due_r;
 // Ближе — ждём половину остатка по тактам Z80 (14 МГц, pcm_unit итераций
 // цикла по 26 тактов на сэмпл) и спрашиваем снова: прерывания и медленная
 // память лишь удлиняют ожидание, а половина остатка не даёт опоздать.
-// pcm_tick, pcm_unit: avi.tick, avi.unit (avi_probe of the image bank).
-#define pcm_tick avi.tick
-#define pcm_unit avi.unit
+u16 pcm_tick, pcm_unit;
 u8 poll_tick;
 
 void delay26(u16 n) __naked
@@ -505,36 +466,90 @@ bool avi_seek(u32 target)
 // сэмпл, а не округлённый кадр; продолжение не повторяет его звуковое начало.
 // GS держит позицию сам: пауза и продолжение — его команды, без перезапуска.
 // Неподдержанная аудиодорожка остаётся у штатного PLAYVIDEO со звуком.
-// The file WC started the plugin with: the SD reader when sdr_open (image
-// bank, main_dispatch) found it, its state is in buffer page 1; otherwise
-// the stream of WC from the start of the file (GIPAGPL).
+// Первый ролик — файл, с которым WC запустил плагин. API 50 (GIPAGPL) ставит
+// поток ядра на его начало, а текущий кластер потока ядро держит в CUHL/CUDE
+// (#38A8, страница WildDOS в окне #0000): оттуда же его берёт перемотка.
+// API 51 (TENTRY) не подходит: по #7F6B WC хранит имя файла, а не запись
+// каталога. Дальше avi.cluster меняет список роликов.
 void avi_first()
 {
-  wc_map_buffer(1);
-  avi.io = sdr.next != 0;
-  avi.disk = 0;
+  wc_rewind();
+  avi.cluster = *(u32*)0x38A8;
   avi.size = filesize;
-  if (!avi.io) wc_rewind();
 }
 
-// The list of the videos of the directory (Enter, the end of a video) of WC
-// Improved is not built here: its list bank reads the directory through
-// WildDOS internals. avi_switch (a video chosen there) stays 0.
-u8 avi_switch;
+// Куда идёт звук (avi.sink, avi.align, pcm_gs), по strh и WAVEFORMATEX
+// (ESP_WFX первой страницы буфера) из разбора заголовка: в банке изображений
+// на это нет места. PCM8 моно — на GS, если драйвер загружен, а частота не
+// выше частоты его прерываний (шаг фазы должен уместиться в 16 бит). Иначе —
+// плеер ESP32 (бит 6 ft_state: найден при входе): PCM, IMA ADPCM, A-law и
+// mu-law, моно и стерео, если байтов в секунду не больше 65535. Иначе PCM8 —
+// звуковому блоку FT812, если кадры не заходят на его кольцо. false — звук
+// плеер сам не выводит: ролик идёт штатным CMD_PLAYVIDEO со звуком.
+bool avi_sound()
+{
+  u16 *w = (u16*)ESP_WFX;
+  u32 bps;
+  avi.sink = 0; avi.align = 1;
+  if (w[0] == 1 && w[1] == 1 && w[6] == 1 && w[7] == 8 && avi.a_scale == 1 &&
+      avi.a_rate && avi.a_rate <= 48000 &&
+      *(u32*)(w + 2) == avi.a_rate && *(u32*)(w + 4) == avi.a_rate)
+  {
+    avi_pcm_rate = avi.a_rate; avi_pcm_total = avi.a_len;
+    avi.sink = gs_loaded && avi_pcm_rate <= GS_INT_HZ;
+  }
+  if (!avi.sink && (ft_state & 0x40) &&
+      (w[0] == 1 || w[0] == 0x11 || w[0] == 6 || w[0] == 7) &&
+      w[1] && w[1] <= 2 && avi.a_scale && avi.a_ss == w[6])
+  {
+    bps = avi.a_rate * avi.a_ss / avi.a_scale;
+    if (bps && bps <= 0xFFFF)
+    {
+      avi.sink = 2; avi.align = w[6];
+      avi_pcm_rate = bps; avi_pcm_total = avi.a_len * avi.a_ss;
+    }
+  }
+  return avi_pcm_rate && avi_pcm_total && (avi.sink || avi_bytes <= PCM_BASE / 2);
+}
 
-// The codec by the start of the file in fs_buf (buffer page 1): the image
-// bank checks it, the video bank has no room.
+// Список роликов каталога (банк списка, страница 10) поверх кадра address.
+// true — выбран ролик (Enter, в том числе текущий): avi.cluster и avi.size
+// уже его (банк списка пишет их в копию AVI_FAR), avi_switch просит
+// show_avi запустить его с начала. false — Esc.
+u8 avi_switch;
+bool avi_list(u32 address)
+{
+  wc_map_buffer(1);
+  *AVI_FAR = avi;
+  LIST_FAR->op = LIST_OP_PICK;
+  LIST_FAR->address = address;
+  LIST_FAR->view = hud_v;
+  far_call(LIST_PAGE, LIST_FAR);
+  wc_map_buffer(1);
+  avi = *AVI_FAR;
+  return avi_switch = LIST_FAR->chosen;
+}
+
+// Кодек ролика проверяет банк списка тем же правилом, что и список: в
+// видеобанке места на проверку нет. Начало файла уже прочитано в fs_buf
+// (страница буфера 1), лишнего чтения с SD не будет.
 bool avi_mjpeg()
 {
-  return avi_far(AVI_OP_MJPEG);
+  wc_map_buffer(1);
+  LIST_FAR->op = LIST_OP_MJPEG;
+  far_call(LIST_PAGE, LIST_FAR);
+  wc_map_buffer(1);
+  return LIST_FAR->chosen;
 }
 
-// A message window of the image bank until a key; the caller exits to WC.
-void list_error(u8 msg)
+// Окно сообщения показывает банк списка (в видеобанке для него нет места) и
+// возвращает управление: выход в WC делает вызывающий.
+void list_error(u8 op)
 {
-  avi.msg = msg;
-  avi.code = fail_at;
-  avi_far(AVI_OP_MSG);
+  wc_map_buffer(1);
+  LIST_FAR->op = op;
+  LIST_FAR->code = fail_at;
+  far_call(LIST_PAGE, LIST_FAR);
 }
 
 bool avi_controls()
@@ -545,20 +560,23 @@ bool avi_controls()
   pcm_live = 0; pcm_drop = 0; pcm_underruns = 0;
   avi_seek_pos = avi_seek_frame = avi_seek_audio = 0;
   // Разбор заголовка — в банке изображений: 1 — покадровый режим, 2 — сбой
-  // чтения. Звук идёт на GS, если драйвер загружен, а частота не выше частоты
-  // его прерываний: шаг фазы должен уместиться в 16 бит. Поток — с начала
-  // ролика: после выбора в списке он стоял в чужом файле.
+  // чтения. Куда идёт звук, решает он же (avi.sink: 1 — GS, 2 — ESP32, 0 —
+  // FT812). Поток — с начала ролика: после выбора в списке он стоял в чужом
+  // файле.
   if (!avi_rewind()) { fail(6); return true; }
   avi_far(AVI_OP_PROBE);
   available = avi.ok == 1;
   if (avi.ok == 2) fail(7);
+  if (available && avi.sink && !avi_sound()) available = 0;
   pcm_gs = avi.sink;
   if (!avi_rewind()) { fail(6); return true; }
   if (!available) { avi_pcm_rate = 0; return view_failed != 0; }
   if (avi_pcm_rate && pcm_gs == 1)
   {
-    // Шаг фазового аккумулятора драйвера (avi.step, avi_probe).
-    if (!gs_cmd(GS_RATE) || !gs_cmd(avi.step) || !gs_cmd(avi.step >> 8))
+    // Шаг фазового аккумулятора драйвера: rate/37500 в долях 1/65536.
+    u16 step = avi_pcm_rate == GS_INT_HZ ? 0xFFFF :
+               ((u32)avi_pcm_rate << 16) / GS_INT_HZ;
+    if (!gs_cmd(GS_RATE) || !gs_cmd(step) || !gs_cmd(step >> 8))
     { fail(8); return true; }
   }
   wc_vmode(0x87);
@@ -566,6 +584,8 @@ bool avi_controls()
   hud_left = HUD_TICKS;
   key_tick = *(volatile u8*)_TMN;
   avi_hud_init();
+  pcm_tick = avi_pcm_rate / 40 + 1;
+  pcm_unit = avi_pcm_rate ? 14000000UL / 26 / avi_pcm_rate : 0;
   // Не 0xFFFFFFFF: due_frame + 1 переполнилось бы в кадр 0 и первый вызов
   // avi_due() пошёл бы по приращению без начального полного расчёта. То же
   // для счётчиков HUD.
@@ -633,6 +653,23 @@ bool avi_controls()
       }
       restart = true;
       elapsed = 0;
+    }
+    if (edge & 64)
+    {
+      // Enter — список роликов каталога: видео на паузе, окно поверх
+      // показанного кадра. Выбран ролик — выходим, show_avi запустит его.
+      // Esc — тот же ролик дальше: чтение каталога сдвинуло поток SD и
+      // заняло кэш EVO, поэтому поток заново с показанного кадра.
+      u8 was_paused = avi_paused;
+      if (!avi_paused && avi_pcm_rate)
+      { pause_sample = pcm_drop + pcm_played; pcm_stop(); }
+      avi_paused = 1;
+      if (avi_list(address)) break;
+      target = avi_frame ? avi_frame - 1 : 0;
+      if (avi_pcm_rate) pcm_drop = pause_sample;
+      restart = true;
+      avi_paused = was_paused;
+      hud_state = 0; elapsed = 0;
     }
     if (restart)
     {
@@ -705,14 +742,16 @@ bool avi_controls()
       if (avi_frame <= target) elapsed = 0;
     }
     // Конец ролика: звук доигран или данных больше нет (в заголовке сэмплов
-    // объявлено больше, чем в movi — иначе кадр застыл бы без паузы). Кадр
-    // остаётся на паузе — Space начнёт просмотр сначала. Поток дальше не
-    // нужен, поэтому без перезапуска.
+    // объявлено больше, чем в movi — иначе кадр застыл бы без паузы). Сразу
+    // список роликов каталога поверх последнего кадра: Enter запускает
+    // выбранный (show_avi), Esc оставляет кадр на паузе — Space начнёт
+    // просмотр сначала. Поток дальше не нужен, поэтому без перезапуска.
     if (avi_frame == avi_total && !avi_paused &&
         (!avi_pcm_rate ||
          (!pcm_live && (pcm_played == avi_pcm_total - pcm_drop || !avi_left))))
     {
       avi_paused = 1;
+      if (avi_list(address)) break;
       if (!avi_draw(address)) return true;
     }
   }

@@ -3,7 +3,7 @@
 name: build
 on:
   push:
-    branches: [master]
+    branches: [master, legacy]
     tags: ['v*']
   pull_request:
 
@@ -15,23 +15,20 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Tools (SDCC 4.4.0 binary of sdcc.sourceforge.net, dosfstools, mtools, ffmpeg, python venv)
+      - name: Tools (SDCC 4.3.0 binary of sdcc.sourceforge.net, ffmpeg, python venv)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q dosfstools mtools ffmpeg
-          curl -sSL -o sdcc.tar.bz2 https://sourceforge.net/projects/sdcc/files/sdcc-linux-amd64/4.4.0/sdcc-4.4.0-amd64-unknown-linux2.5.tar.bz2/download
-          echo "488a81eb8d762d2754d4e3fac83d202d  sdcc.tar.bz2" | md5sum -c
+          sudo apt-get install -y -q ffmpeg
+          curl -sSL -o sdcc.tar.bz2 https://sourceforge.net/projects/sdcc/files/sdcc-linux-amd64/4.3.0/sdcc-4.3.0-amd64-unknown-linux2.5.tar.bz2/download
+          echo "fd96277074ee639a06c73a4f32f5c86b  sdcc.tar.bz2" | md5sum -c
           mkdir -p ~/.local/opt && tar xjf sdcc.tar.bz2 -C ~/.local/opt
-          python3 -m venv .venv
-          .venv/bin/pip install -q -r requirements.txt
+          make venv
       - name: Build
         run: make -B
       - name: The committed FTVIEW.WMF is the build of this commit
         run: git diff --exit-code FTVIEW.WMF
       - name: Test
         run: make test
-      - name: Board check plugin
-        run: make diag
       - uses: actions/upload-artifact@v4
         with:
           name: FTVIEW.WMF
