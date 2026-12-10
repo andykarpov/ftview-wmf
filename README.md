@@ -1,7 +1,7 @@
 # FT812 Viewer (FTVIEW.WMF)
 
 Плагин Wild Commander Improved для TS-Conf с графическим чипом FT812 (Karabas Go / Mini G,
-ZX Evolution + VDAC2): изображения и видео. Версия 1.2.0i.
+ZX Evolution + VDAC2): изображения и видео. Версия 1.2.1i.
 
 Это FTView из [Wild Commander Improved v1.11i](https://github.com/andrewinsidelazarev/Wild-Commander-Improved)
 (Andrew Lazarev, MIT, `source/plugins/ftview`) с двумя добавками:
