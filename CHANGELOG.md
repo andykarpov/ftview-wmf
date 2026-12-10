@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1i (2026-12-10)
+
+- JPEG, PNG and DXP files longer than one read portion (4 KiB) showed "Cannot display file" on the
+  FT812: fifo_send waited for 0xFFC bytes of FIFO space, but while CMD_LOADIMAGE (CMD_INFLATE) reads
+  its data its 12 (8) bytes stay in the FIFO and the space does not rise above 0xFF0. Portions are
+  now at most 0x800 bytes (WC Improved PR #12).
+
 ## 1.2.0i (2026-12-10)
 
 The first build for Wild Commander Improved 1.11i (branch `master`; FTVIEW32 1.1.0 for the stock
