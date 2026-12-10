@@ -1,7 +1,10 @@
 # FT812 Viewer
 
 Плагин для Wild Commander (ZX Evolution / TS-Conf), показывающий изображения
-и видео через графический чип FT812 (EVE) платы. Версия 1.0.0.
+и видео через графический чип FT812 (EVE) платы. Версия 1.1.1.
+
+> Ветка `legacy`: FTVIEW32 для **штатного Wild Commander 1.09..1.11**. Для Wild Commander Improved
+> 1.11i — ветка [`master`](https://github.com/andykarpov/ftview-wmf) (версии `X.Y.Zi`).
 
 Форк [alex/ftview](https://git.alexkorochinskiy.ru/alex/ftview) (Alex
 Korochinskiy; версия без `.XM`/`.XMZ`, для работы рядом с XMPLAY) для Karabas
